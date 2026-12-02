@@ -837,21 +837,20 @@ impl Session for GithubSession {
         repo: &str,
         number: u32,
     ) -> Result<Vec<Label>> {
-        self.client
-            .get(&format!(
-                "repos/{}/{}/issues/{}/labels",
-                owner, repo, number
-            ))
-            .await
-            .map_err(|e| {
-                anyhow!(
-                    "error looking up pr labels: {}/{} #{}: {}",
-                    owner,
-                    repo,
-                    number,
-                    e
-                )
-            })
+        self.get_all_pages(&format!(
+            "repos/{}/{}/issues/{}/labels?per_page={}",
+            owner, repo, number, PAGE_SIZE,
+        ))
+        .await
+        .map_err(|e| {
+            anyhow!(
+                "error looking up pr labels: {}/{} #{}: {}",
+                owner,
+                repo,
+                number,
+                e
+            )
+        })
     }
 
     async fn add_pull_request_labels(
@@ -1721,6 +1720,47 @@ mod tests {
 
         assert_eq!(vec![7], prs.iter().map(|p| p.number).collect::<Vec<_>>());
         list.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_get_pull_request_labels_follows_next_link() {
+        let mut server = mockito::Server::new_async().await;
+        let path = "/repos/some-org/some-repo/issues/7/labels";
+        let page1 = server
+            .mock("GET", format!("{}?per_page=100", path).as_str())
+            .with_header(
+                "link",
+                &format!(
+                    r#"<{}{}?per_page=100&page=2>; rel="next""#,
+                    server.url(),
+                    path
+                ),
+            )
+            .with_body(r#"[{"name":"first"}]"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let page2 = server
+            .mock("GET", format!("{}?per_page=100&page=2", path).as_str())
+            .with_body(r#"[{"name":"second"}]"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let labels = session_for_test(&server.url())
+            .get_pull_request_labels("some-org", "some-repo", 7)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            vec!["first", "second"],
+            labels
+                .iter()
+                .map(|label| label.name.as_str())
+                .collect::<Vec<_>>()
+        );
+        page1.assert_async().await;
+        page2.assert_async().await;
     }
 
     #[tokio::test]
