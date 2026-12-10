@@ -40,12 +40,12 @@ hex = "0.4.3"
 anyhow = { version = "1.0.72", features = ["backtrace"] }
 ts-rs = "12"
 rust-embed = { version = "8", features = ["mime-guess"] }
-ssh-key = "0.6.7"
+ssh-key = "0.7.0"
 tokio-stream = { version = "0.1.17", features = ["net"] }
 tokio-util = "0.7.15"
 tonic = "0.14"
 
 [dev-dependencies]
-ssh-key = { version = "0.6.7", features = ["ed25519", "getrandom"] }
+ssh-key = { version = "0.7.0", features = ["ed25519", "getrandom"] }
 tempfile = "3"
 tokio = { version = "1.43.1", features = ["test-util"] }
