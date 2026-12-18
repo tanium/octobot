@@ -41,6 +41,28 @@ fn labels_to_propagate(pull_request: &github::PullRequest) -> Vec<String> {
         .collect()
 }
 
+/// Names the branch for backporting `head_branch` to `target_branch`
+/// from the last path segment of each.
+fn backport_branch_name(
+    head_branch: &str,
+    target_branch: &str,
+    release_branch_prefix: &str,
+) -> String {
+    let last_segment = |branch: &str| branch.rsplit('/').next().unwrap_or(branch).to_string();
+    let name = format!(
+        "{}-{}",
+        last_segment(head_branch),
+        last_segment(target_branch)
+    );
+    // Repos treat branches with this prefix as releases (and may publish
+    // them), so a backport branch must never carry it.
+    if name.starts_with(release_branch_prefix) {
+        format!("backport-{}", name)
+    } else {
+        name
+    }
+}
+
 async fn clone_and_merge_pull_request<'a>(
     github_app: &'a dyn GithubSessionFactory,
     clone_mgr: &'a GitCloneManager,
@@ -158,12 +180,10 @@ pub async fn try_merge_pull_request(
         ));
     };
 
-    // strip everything before last slash
-    let regex = Regex::new(r".*/").unwrap();
-    let pr_branch_name = format!(
-        "{}-{}",
-        regex.replace(&pull_request.head.ref_name, ""),
-        regex.replace(&req.target_branch, "")
+    let pr_branch_name = backport_branch_name(
+        &pull_request.head.ref_name,
+        &req.target_branch,
+        &req.release_branch_prefix,
     );
 
     // make sure there isn't already such a branch
@@ -593,6 +613,31 @@ mod tests {
         assert_eq!(backport_label_target("backport-"), None);
         assert_eq!(backport_label_target("failed-backport"), None);
         assert_eq!(backport_label_target("needs-backport-review"), None);
+    }
+
+    #[test]
+    fn test_backport_branch_name() {
+        assert_eq!(
+            backport_branch_name("me/my-feature", "release/1.0", "release/"),
+            "my-feature-1.0"
+        );
+        assert_eq!(
+            backport_branch_name("my-feature", "release-1.0", "release-"),
+            "my-feature-release-1.0"
+        );
+    }
+
+    // A backport branch must not look like a release branch.
+    #[test]
+    fn test_backport_branch_name_avoids_release_prefix() {
+        assert_eq!(
+            backport_branch_name("me/perf-1/release-1.25", "release-1.23", "release-"),
+            "backport-release-1.25-release-1.23"
+        );
+        assert_eq!(
+            backport_branch_name("release-1.25", "release-1.23", "release-"),
+            "backport-release-1.25-release-1.23"
+        );
     }
 
     #[test]
