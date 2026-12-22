@@ -6,10 +6,9 @@ use tokio::time::Instant;
 
 use octobot_lib::github;
 
-// Every team ever requested to review each PR. GitHub drops a team from
-// `requested_teams` once a member reviews, and the review webhook does not name
-// it, so only what earlier webhooks reported knows the team. Like reviewers,
-// teams are never removed: a removed request is not told apart from a satisfied one.
+// Every team ever requested to review each PR. A review webhook does not name the
+// team request it satisfied. Teams are never removed, since a removed request
+// looks the same as a satisfied one.
 pub struct RequestedTeamsCache {
     entries: Mutex<HashMap<(String, u32), Entry>>,
     ttl: Duration,
@@ -36,7 +35,6 @@ impl RequestedTeamsCache {
         }
     }
 
-    // Keeps the PR's teams for a TTL after any webhook last reported it.
     pub fn add(&self, repo: &github::Repo, number: u32, teams: &[github::Team]) {
         let now = Instant::now();
         let mut entries = self.entries.lock().unwrap();
