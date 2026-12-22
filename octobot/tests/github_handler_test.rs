@@ -13,6 +13,7 @@ use mocks::mock_worker::LockedMockWorker;
 use octobot::server::commits_cache::CommitsCache;
 use octobot::server::github_handler::{GithubEventHandler, TeamsCache};
 use octobot::server::people_cache::PeopleCache;
+use octobot::server::requested_teams_cache::RequestedTeamsCache;
 use octobot::server::reviewers_cache::ReviewersCache;
 use octobot_events::Kind;
 use octobot_lib::config::{Config, JiraAuth, JiraConfig};
@@ -260,6 +261,7 @@ fn new_test_with(jira: Option<JiraConfig>) -> GithubHandlerTest {
             reviewers_cache: Arc::new(ReviewersCache::new(Duration::new(3600, 0))),
             commits_cache: Arc::new(CommitsCache::new(Duration::new(3600, 0))),
             people_cache: Arc::new(PeopleCache::new(Duration::new(3600, 0))),
+            requested_teams_cache: Arc::new(RequestedTeamsCache::new(Duration::new(3600, 0))),
             metrics: Metrics::new(),
         },
     }
@@ -1829,6 +1831,111 @@ async fn test_pull_request_review_request_removed_publishes_to_removed_reviewer(
 }
 
 #[tokio::test]
+async fn test_pull_request_review_request_removed_publishes_to_removed_team() {
+    let mut test = new_test();
+    test.mock_pull_request_reviews(vec![]);
+    test.handler.event = "pull_request".into();
+    test.handler.action = "review_request_removed".into();
+    test.handler.data.pull_request = some_pr();
+    test.handler.data.requested_team = Some(Team::new(100, "team-awesome"));
+    test.mock_pull_request_commits();
+    test.mock_get_team_members(100);
+    let mut receiver = test.subscribe_events(Kind::PullRequest);
+
+    let resp = test.handler.handle_event().await.unwrap();
+    assert_eq!((StatusCode::OK, "pr".into()), resp);
+
+    let event = receiver.try_recv().expect("published a hint");
+    assert!(event.is_for("team-member1"));
+    assert!(event.is_for("team-member2"));
+    assert!(event.is_for("the-pr-owner"));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn test_pull_request_review_publishes_to_team_it_cleared() {
+    let mut test = new_test();
+    test.mock_pull_request_reviews(vec![]);
+    test.mock_pull_request_commits();
+    test.mock_get_team_members(100);
+
+    // An earlier webhook lists the team. A draft gets only a hint.
+    test.handler.event = "pull_request".into();
+    test.handler.action = "review_requested".into();
+    let mut pr = some_pr().unwrap();
+    pr.draft = Some(true);
+    pr.requested_teams = Some(vec![Team::new(100, "team-awesome")]);
+    test.handler.data.pull_request = Some(pr);
+    test.handler.data.requested_team = Some(Team::new(100, "team-awesome"));
+    test.handler.handle_event().await.unwrap();
+    test.handler.data.requested_team = None;
+    test.mock_pull_request_commits();
+
+    // A member's approval clears the team's request, so the review's PR no longer lists it.
+    test.handler.event = "pull_request_review".into();
+    test.handler.action = "submitted".into();
+    test.handler.data.pull_request = some_pr();
+    test.handler.data.review = Some(Review {
+        id: 77,
+        state: "approved".into(),
+        body: None,
+        html_url: "http://the-comment".into(),
+        user: User::new("joe-reviewer"),
+        commit_id: None,
+    });
+    test.handler.data.sender = User::new("joe-reviewer");
+    let mut receiver = test.subscribe_events(Kind::PullRequestReview);
+
+    let attach = vec![
+        SlackAttachmentBuilder::new("")
+            .title("Review: Approved")
+            .title_link("http://the-comment")
+            .color("good")
+            .build(),
+    ];
+    let msg = "joe.reviewer approved PR \"<http://the-pr|The PR>\"";
+    // Members of a team no longer requested get the hint but no message.
+    test.slack.expect(vec![
+        slack::req(
+            SlackRecipient::by_name("the-reviews-channel"),
+            &format!("{} {}", msg, REPO_MSG),
+            &attach,
+            Threading::ReplyOrStart(
+                "some-user/some-repo/32".to_string(),
+                thread_root(REPO_MSG, 32),
+            ),
+        ),
+        slack::req(
+            SlackRecipient::user_mention("assign1"),
+            msg,
+            &attach,
+            Threading::Flat,
+        ),
+        slack::req(
+            SlackRecipient::user_mention("bob.author"),
+            msg,
+            &attach,
+            Threading::Flat,
+        ),
+        slack::req(
+            SlackRecipient::user_mention("the.pr.owner"),
+            msg,
+            &attach,
+            Threading::Flat,
+        ),
+    ]);
+
+    let resp = test.handler.handle_event().await.unwrap();
+    assert_eq!((StatusCode::OK, "pr_review".into()), resp);
+
+    let event = receiver.try_recv().expect("published a hint");
+    assert_eq!("submitted", event.change.action);
+    assert!(event.is_for("team-member1"));
+    assert!(event.is_for("team-member2"));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn test_pull_request_synchronize_leaves_hint_to_push() {
     let mut test = new_test();
     test.handler.event = "pull_request".into();
@@ -3353,6 +3460,43 @@ async fn test_check_suite_reuses_cached_participants() {
     assert_eq!((StatusCode::OK, "check_suite".into()), resp);
     let cached = receiver.try_recv().expect("published a hint");
     assert_eq!(looked_up, cached);
+}
+
+#[tokio::test]
+async fn test_check_suite_publishes_to_team_it_cleared() {
+    let mut test = new_test();
+    test.handler.event = "check_suite".into();
+    test.handler.action = "completed".into();
+    let mut pr = some_pr().unwrap();
+    pr.head.sha = some_commits().last().unwrap().sha.clone();
+    pr.requested_teams = Some(vec![Team::new(100, "team-awesome")]);
+    let mut check = some_check(Some("success"));
+    check.pull_requests[0].head.sha = pr.head.sha.clone();
+    test.handler.data.check_suite = Some(check);
+    test.github
+        .get_pull_request("some-user", "some-repo", 32, Ok(pr.clone()));
+    test.mock_pull_request_reviews(vec![]);
+    test.mock_pull_request_commits();
+    test.mock_get_team_members(100);
+    let mut receiver = test.subscribe_events(Kind::CheckSuite);
+
+    test.handler.handle_event().await.unwrap();
+    receiver.try_recv().expect("published a hint");
+
+    // A later webhook shows a member's review cleared the team's request.
+    pr.requested_teams = Some(vec![]);
+    pr.updated_at = Some("2026-11-13T10:00:01Z".into());
+    test.handler
+        .people_cache
+        .update(&test.handler.repository, &pr);
+
+    // no more github mocks
+
+    test.handler.handle_event().await.unwrap();
+    let event = receiver.try_recv().expect("published a hint");
+    assert!(event.is_for("team-member1"));
+    assert!(event.is_for("team-member2"));
+    assert!(receiver.try_recv().is_err());
 }
 
 #[tokio::test]

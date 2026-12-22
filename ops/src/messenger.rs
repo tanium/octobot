@@ -47,12 +47,15 @@ impl Participant {
 #[derive(Clone)]
 pub struct Participants {
     users: BTreeMap<String, Participant>,
+    /// Logins that get the hint but no Slack message.
+    hint_only: BTreeSet<String>,
 }
 
 impl Participants {
     pub fn new() -> Self {
         Participants {
             users: BTreeMap::new(),
+            hint_only: BTreeSet::new(),
         }
     }
 
@@ -78,6 +81,10 @@ impl Participants {
             user,
             participant_type: ParticipantType::TeamMember(BTreeSet::from([team.to_string()])),
         });
+    }
+
+    pub fn add_hint_recipient(&mut self, user: &github::User) {
+        self.hint_only.insert(user.login().to_string());
     }
 
     fn add(&mut self, p: Participant) {
@@ -262,6 +269,7 @@ impl Messenger {
         };
 
         let mut recipients: BTreeSet<String> = participants.users.keys().cloned().collect();
+        recipients.extend(participants.hint_only.iter().cloned());
         recipients.insert(sender.login().to_string());
 
         let mut numbers: BTreeSet<Option<u64>> = threads.iter().map(|t| t.number).collect();
