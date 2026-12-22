@@ -3463,6 +3463,43 @@ async fn test_check_suite_reuses_cached_participants() {
 }
 
 #[tokio::test]
+async fn test_check_suite_publishes_to_team_it_cleared() {
+    let mut test = new_test();
+    test.handler.event = "check_suite".into();
+    test.handler.action = "completed".into();
+    let mut pr = some_pr().unwrap();
+    pr.head.sha = some_commits().last().unwrap().sha.clone();
+    pr.requested_teams = Some(vec![Team::new(100, "team-awesome")]);
+    let mut check = some_check(Some("success"));
+    check.pull_requests[0].head.sha = pr.head.sha.clone();
+    test.handler.data.check_suite = Some(check);
+    test.github
+        .get_pull_request("some-user", "some-repo", 32, Ok(pr.clone()));
+    test.mock_pull_request_reviews(vec![]);
+    test.mock_pull_request_commits();
+    test.mock_get_team_members(100);
+    let mut receiver = test.subscribe_events(Kind::CheckSuite);
+
+    test.handler.handle_event().await.unwrap();
+    receiver.try_recv().expect("published a hint");
+
+    // A later webhook shows a member's review cleared the team's request.
+    pr.requested_teams = Some(vec![]);
+    pr.updated_at = Some("2026-11-13T10:00:01Z".into());
+    test.handler
+        .people_cache
+        .update(&test.handler.repository, &pr);
+
+    // no more github mocks
+
+    test.handler.handle_event().await.unwrap();
+    let event = receiver.try_recv().expect("published a hint");
+    assert!(event.is_for("team-member1"));
+    assert!(event.is_for("team-member2"));
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn test_check_suite_without_pull_requests() {
     let mut test = new_test();
     test.handler.event = "check_suite".into();

@@ -548,13 +548,25 @@ impl GithubEventHandler {
             self.action
         );
         if let Some(ref pull_request) = self.data.pull_request {
-            self.people_cache.update(&self.repository, pull_request);
-            let mut teams = pull_request.requested_teams.clone().unwrap_or_default();
-            teams.extend(self.data.requested_team.clone());
-            self.requested_teams_cache
-                .add(&self.repository, pull_request.number, &teams);
+            self.remember_people(pull_request);
+            if let Some(ref team) = self.data.requested_team {
+                self.requested_teams_cache.add(
+                    &self.repository,
+                    pull_request.number,
+                    std::slice::from_ref(team),
+                );
+            }
         }
         self.dispatch_event().await
+    }
+
+    fn remember_people(&self, pull_request: &github::PullRequest) {
+        self.people_cache.update(&self.repository, pull_request);
+        self.requested_teams_cache.add(
+            &self.repository,
+            pull_request.number,
+            pull_request.requested_teams.as_deref().unwrap_or_default(),
+        );
     }
 
     // This defaults to using the github name if no slack name is configured, since this is not
@@ -1242,7 +1254,7 @@ impl GithubEventHandler {
             .await
         {
             Ok(pr) => {
-                self.people_cache.update(&self.repository, &pr);
+                self.remember_people(&pr);
                 Some(pr)
             }
             Err(e) => {
@@ -1364,7 +1376,7 @@ impl GithubEventHandler {
                     );
 
                     for pull_request in &prs {
-                        self.people_cache.update(&self.repository, pull_request);
+                        self.remember_people(pull_request);
                         let commits = self.pull_request_commits(pull_request).await;
                         let reviewed = &self.reviewed(pull_request).await;
 
@@ -1519,7 +1531,7 @@ impl GithubEventHandler {
                     continue;
                 }
             };
-            self.people_cache.update(&self.repository, &pull_request);
+            self.remember_people(&pull_request);
 
             let reviewed = &self.reviewed(&pull_request).await;
             let commits = self.pull_request_commits(reviewed).await;
