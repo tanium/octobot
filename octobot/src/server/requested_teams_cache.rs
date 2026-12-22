@@ -7,8 +7,9 @@ use tokio::time::Instant;
 use octobot_lib::github;
 
 // Every team ever requested to review each PR. A review webhook does not name the
-// team request it satisfied. Teams are never removed, since a removed request
-// looks the same as a satisfied one.
+// team request it satisfied. Teams are never removed, even on a
+// `review_request_removed` webhook, since GitHub may report a satisfied request
+// that way too.
 pub struct RequestedTeamsCache {
     entries: Mutex<HashMap<(String, u32), Entry>>,
     ttl: Duration,
@@ -38,7 +39,11 @@ impl RequestedTeamsCache {
     pub fn add(&self, repo: &github::Repo, number: u32, teams: &[github::Team]) {
         let now = Instant::now();
         let mut entries = self.entries.lock().unwrap();
-        let entry = entries.entry(key(repo, number)).or_insert_with(|| Entry {
+        let key = key(repo, number);
+        if teams.is_empty() && !entries.contains_key(&key) {
+            return;
+        }
+        let entry = entries.entry(key).or_insert_with(|| Entry {
             teams: vec![],
             updated: now,
         });
@@ -91,6 +96,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn test_keeps_every_team_requested() {
         let cache = RequestedTeamsCache::new(TTL);
+        cache.add(&repo(), 32, &[]);
+        assert_eq!(0, cache.entry_count());
         cache.add(&repo(), 32, &[team(1), team(2)]);
         cache.add(&repo(), 32, &[team(2)]);
         cache.add(&repo(), 32, &[]);

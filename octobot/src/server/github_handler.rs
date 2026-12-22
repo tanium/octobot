@@ -548,7 +548,7 @@ impl GithubEventHandler {
             self.action
         );
         if let Some(ref pull_request) = self.data.pull_request {
-            self.remember_people(pull_request);
+            self.remember_pull_request(pull_request);
             if let Some(ref team) = self.data.requested_team {
                 self.requested_teams_cache.add(
                     &self.repository,
@@ -560,7 +560,7 @@ impl GithubEventHandler {
         self.dispatch_event().await
     }
 
-    fn remember_people(&self, pull_request: &github::PullRequest) {
+    fn remember_pull_request(&self, pull_request: &github::PullRequest) {
         self.people_cache.update(&self.repository, pull_request);
         self.requested_teams_cache.add(
             &self.repository,
@@ -1254,7 +1254,7 @@ impl GithubEventHandler {
             .await
         {
             Ok(pr) => {
-                self.remember_people(&pr);
+                self.remember_pull_request(&pr);
                 Some(pr)
             }
             Err(e) => {
@@ -1376,7 +1376,7 @@ impl GithubEventHandler {
                     );
 
                     for pull_request in &prs {
-                        self.remember_people(pull_request);
+                        self.remember_pull_request(pull_request);
                         let commits = self.pull_request_commits(pull_request).await;
                         let reviewed = &self.reviewed(pull_request).await;
 
@@ -1531,7 +1531,7 @@ impl GithubEventHandler {
                     continue;
                 }
             };
-            self.remember_people(&pull_request);
+            self.remember_pull_request(&pull_request);
 
             let reviewed = &self.reviewed(&pull_request).await;
             let commits = self.pull_request_commits(reviewed).await;
