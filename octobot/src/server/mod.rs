@@ -9,6 +9,7 @@ pub mod main;
 pub mod metrics;
 mod octobot_service;
 pub mod people_cache;
+pub mod requested_teams_cache;
 pub mod reviewers_cache;
 mod sessions;
 mod ui_handler;

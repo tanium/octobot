@@ -35,6 +35,7 @@ use crate::server::commits_cache::CommitsCache;
 use crate::server::github_verify::GithubWebhookVerifier;
 use crate::server::http::Handler;
 use crate::server::people_cache::PeopleCache;
+use crate::server::requested_teams_cache::RequestedTeamsCache;
 use crate::server::reviewers_cache::ReviewersCache;
 
 pub struct GithubHandlerState {
@@ -55,6 +56,7 @@ pub struct GithubHandlerState {
     reviewers_cache: Arc<ReviewersCache>,
     commits_cache: Arc<CommitsCache>,
     people_cache: Arc<PeopleCache>,
+    requested_teams_cache: Arc<RequestedTeamsCache>,
 }
 
 pub struct GithubHandler {
@@ -77,6 +79,7 @@ pub struct GithubEventHandler {
     pub reviewers_cache: Arc<ReviewersCache>,
     pub commits_cache: Arc<CommitsCache>,
     pub people_cache: Arc<PeopleCache>,
+    pub requested_teams_cache: Arc<RequestedTeamsCache>,
     pub metrics: Arc<Metrics>,
 }
 
@@ -203,6 +206,9 @@ impl GithubHandlerState {
             reviewers_cache: Arc::new(ReviewersCache::new(Duration::from_secs(3600))),
             commits_cache: Arc::new(CommitsCache::new(Duration::from_secs(30 * 60))),
             people_cache: Arc::new(PeopleCache::new(Duration::from_secs(3600))),
+            requested_teams_cache: Arc::new(RequestedTeamsCache::new(Duration::from_secs(
+                7 * 24 * 3600,
+            ))),
         }
     }
 
@@ -214,6 +220,7 @@ impl GithubHandlerState {
         self.reviewers_cache.clean();
         self.commits_cache.clean();
         self.people_cache.clean();
+        self.requested_teams_cache.clean();
 
         let sizes = &self.metrics.github_cache_entries;
         sizes
@@ -228,6 +235,9 @@ impl GithubHandlerState {
         sizes
             .with_label_values(&["people"])
             .set(self.people_cache.entry_count() as f64);
+        sizes
+            .with_label_values(&["requested_teams"])
+            .set(self.requested_teams_cache.entry_count() as f64);
         self.metrics
             .github_cached_commits
             .set(self.commits_cache.commit_count() as f64);
@@ -482,6 +492,7 @@ impl GithubHandlerState {
             reviewers_cache: self.reviewers_cache.clone(),
             commits_cache: self.commits_cache.clone(),
             people_cache: self.people_cache.clone(),
+            requested_teams_cache: self.requested_teams_cache.clone(),
             metrics: self.metrics.clone(),
         };
 
@@ -538,6 +549,10 @@ impl GithubEventHandler {
         );
         if let Some(ref pull_request) = self.data.pull_request {
             self.people_cache.update(&self.repository, pull_request);
+            let mut teams = pull_request.requested_teams.clone().unwrap_or_default();
+            teams.extend(self.data.requested_team.clone());
+            self.requested_teams_cache
+                .add(&self.repository, pull_request.number, &teams);
         }
         self.dispatch_event().await
     }
@@ -651,16 +666,45 @@ impl GithubEventHandler {
         pr_commits: &[github::Commit],
     ) -> Participants {
         // Issues do not have a repo and cannot have teams assigned
-        let teams = match pull_request.repo() {
-            Some(repo) => self.team_participants(repo, pull_request.teams()).await,
-            None => vec![],
+        let Some(repo) = pull_request.repo() else {
+            return participants_of(
+                pull_request.user(),
+                pull_request.assignees_and_reviewers(),
+                vec![],
+                pr_commits,
+            );
         };
-        participants_of(
+        let current = pull_request.teams();
+        let teams = self.team_participants(repo, current.clone()).await;
+        let mut participants = participants_of(
             pull_request.user(),
             pull_request.assignees_and_reviewers(),
             teams,
             pr_commits,
-        )
+        );
+        self.add_past_team_hints(&mut participants, repo, pull_request.number(), &current)
+            .await;
+        participants
+    }
+
+    async fn add_past_team_hints(
+        &self,
+        participants: &mut Participants,
+        repo: &github::Repo,
+        number: u32,
+        current: &[github::Team],
+    ) {
+        let past = self
+            .requested_teams_cache
+            .get(repo, number)
+            .into_iter()
+            .filter(|t| !current.iter().any(|c| c.id == t.id))
+            .collect();
+        for (_, members) in self.team_participants(repo, past).await {
+            for user in &members {
+                participants.add_hint_recipient(user);
+            }
+        }
     }
 
     async fn team_participants(
@@ -1502,14 +1546,18 @@ impl GithubEventHandler {
         assignees_and_reviewers.extend(people.requested_reviewers);
         assignees_and_reviewers.extend(reviewers);
         let teams = self
-            .team_participants(&self.repository, people.requested_teams)
+            .team_participants(&self.repository, people.requested_teams.clone())
             .await;
-        Some(participants_of(
-            &people.author,
-            assignees_and_reviewers,
-            teams,
-            &commits,
-        ))
+        let mut participants =
+            participants_of(&people.author, assignees_and_reviewers, teams, &commits);
+        self.add_past_team_hints(
+            &mut participants,
+            &self.repository,
+            pr.number,
+            &people.requested_teams,
+        )
+        .await;
+        Some(participants)
     }
 
     async fn merge_pull_request_all_labels(

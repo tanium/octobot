@@ -21,6 +21,7 @@ pub struct HookBody {
     pub review: Option<Review>,
     pub label: Option<Label>,
     pub requested_reviewer: Option<User>,
+    pub requested_team: Option<Team>,
 
     // push event related stuff
     #[serde(rename = "ref")]
@@ -89,6 +90,7 @@ impl HookBody {
             review: None,
             label: None,
             requested_reviewer: None,
+            requested_team: None,
             ref_name: None,
             after: None,
             before: None,
